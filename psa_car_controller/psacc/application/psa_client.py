@@ -15,7 +15,9 @@ from psa_car_controller.psacc.application.charging import Charging
 from psa_car_controller.psa.AccountInformation import AccountInformation
 from psa_car_controller.psa.RemoteClient import RemoteClient
 from psa_car_controller.psa.RemoteCredentials import RemoteCredentials
-from psa_car_controller.psa.oauth import OpenIdCredentialManager, Oauth2PSACCApiConfig, OauthAPIClient
+from psa_car_controller.psa.oauth import OpenIdCredentialManager, Oauth2PSACCApiConfig, OauthAPIClient, \
+    LOGIN_EXPIRED_MSG
+from psa_car_controller.common.utils import RateLimitException
 from .ecomix import Ecomix
 from psa_car_controller.psa.constants import realm_info, AUTHORIZE_SERVICE
 
@@ -104,6 +106,9 @@ class PSAClient:
         car = self.vehicles_list.get_car_by_vin(vin)
         if cache and car.status is not None:
             res = car.status
+        elif self.manager.needs_reauth:
+            logger.debug("get_vehicle_info skipped: %s", LOGIN_EXPIRED_MSG)
+            res = car.status
         else:
             for _ in range(0, 2):
                 try:
@@ -116,7 +121,13 @@ class PSAClient:
                             self.record_info(car)
                         return res
                 except (ApiException, HTTPError) as ex:
+                    if self.manager.needs_reauth:
+                        logger.error("get_vehicle_info: %s", LOGIN_EXPIRED_MSG)
+                        break
                     logger.error("get_vehicle_info: ApiException: %s", ex, exc_info_debug=True)
+                except RateLimitException as ex:
+                    logger.error("get_vehicle_info: %s", ex)
+                    break
             car.status = res
         return res
 
