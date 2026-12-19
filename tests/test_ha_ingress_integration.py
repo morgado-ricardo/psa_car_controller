@@ -303,6 +303,43 @@ class TestHomeAssistantIngressIntegration(TestCase):
         self.set_login_expired(False)
         self.assertNotIn("login-expired-banner", self.render_page("/"))
 
+    # --- /get_vehicleinfo must answer with JSON errors, not crash ---------------------
+
+    def add_test_car(self, status=None):
+        from psa_car_controller.psacc.application.car_controller import PSACarController
+        from psa_car_controller.psacc.model.car import Car
+        vehicles = PSACarController().myp.vehicles_list
+        car = Car("VINTEST0000000001", "vehicle_id", "Peugeot")
+        car.status = status
+        vehicles.append(car)
+        self.addCleanup(vehicles.remove, car)
+        return car
+
+    def get_vehicle_info(self, vin, from_cache=0):
+        return requests.get(f"{self.server_url}/get_vehicleinfo/{vin}?from_cache={from_cache}", timeout=10)
+
+    def test_vehicleinfo_unknown_vin_is_404(self):
+        response = self.get_vehicle_info("NOTAVIN")
+        self.assertEqual(404, response.status_code)
+        self.assertIn("unknown vin", response.json()["error"])
+
+    def test_vehicleinfo_login_expired_is_503_with_message(self):
+        from psa_car_controller.psa.oauth import LOGIN_EXPIRED_MSG
+        self.set_login_expired(True)
+        car = self.add_test_car()
+        response = self.get_vehicle_info(car.vin)
+        self.assertEqual(503, response.status_code)
+        self.assertEqual(LOGIN_EXPIRED_MSG, response.json()["error"])
+
+    def test_vehicleinfo_returns_cached_status(self):
+        from psa_car_controller.psa.connected_car_api import ApiClient
+        from tests.data.car_status import ELECTRIC_CAR_STATUS
+        status = ApiClient()._ApiClient__deserialize(ELECTRIC_CAR_STATUS, "Status")
+        car = self.add_test_car(status)
+        response = self.get_vehicle_info(car.vin, from_cache=1)
+        self.assertEqual(200, response.status_code)
+        self.assertIn("energy", response.json())
+
 
 if __name__ == '__main__':
     import unittest
