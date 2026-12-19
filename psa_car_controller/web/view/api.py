@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from psa_car_controller.common.utils import RateLimitException
 from psa_car_controller.psacc.application.car_controller import PSACarController
+from psa_car_controller.psa.oauth import LOGIN_EXPIRED_MSG
 from psa_car_controller.psacc.repository.db import Database
 from psa_car_controller.web.app import app
 
@@ -44,12 +45,17 @@ def get_vehicules():
 @app.route('/get_vehicleinfo/<string:vin>')
 def get_vehicle_info(vin):
     from_cache = int(request.args.get('from_cache', 0)) == 1
-    response = app.response_class(
-        response=json.dumps(APP.myp.get_vehicle_info(vin, from_cache).to_dict(), default=str),
-        status=200,
-        mimetype='application/json'
-    )
-    return response
+    if APP.myp.vehicles_list.get_car_by_vin(vin) is None:
+        return jsonify({"error": f"unknown vin: {vin}"}), 404
+    status = APP.myp.get_vehicle_info(vin, from_cache)
+    if status is None:
+        # the reason (e.g. expired login) is already logged by get_vehicle_info
+        if APP.myp.manager.needs_reauth:
+            error = LOGIN_EXPIRED_MSG
+        else:
+            error = "vehicle status not available from the PSA api, see the log"
+        return jsonify({"error": error}), 503
+    return json_response(json.dumps(status.to_dict(), default=str))
 
 
 @app.route("/style.json")
