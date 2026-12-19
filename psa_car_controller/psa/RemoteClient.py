@@ -16,7 +16,7 @@ from psa_car_controller.psa.RemoteCredentials import RemoteCredentials
 from psa_car_controller.psa.constants import INPROGRESS, DEFAULT_PRECONDITIONING_PROGRAM, IMMEDIATE_CHARGE, \
     DELAYED_CHARGE, REMOTE_URL
 from psa_car_controller.psa.mqtt_request import MQTTRequest
-from psa_car_controller.psa.oauth import OpenIdCredentialManager
+from psa_car_controller.psa.oauth import OpenIdCredentialManager, LOGIN_EXPIRED_MSG
 from psa_car_controller.common.utils import RateLimitException, rate_limit, parse_hour, TIMEOUT_IN_S
 from psa_car_controller.psa.otp.otp import ConfigException, save_otp, load_otp
 
@@ -281,7 +281,10 @@ class RemoteClient:
                     return True
             try:
                 if not self.manager.refresh_token_now():
-                    logger.error("Can't refresh remote token: access token refresh failed")
+                    if getattr(self.manager, "needs_reauth", False) is True:
+                        logger.error("Remote control unavailable: %s", LOGIN_EXPIRED_MSG)
+                    else:
+                        logger.error("Can't refresh remote token: access token refresh failed")
                     return False
                 if bad_remote_token:
                     logger.warning("remote_refresh_token isn't defined")

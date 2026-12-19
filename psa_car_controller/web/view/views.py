@@ -48,7 +48,27 @@ def get_default_car() -> Car:
     return APP.myp.vehicles_list[0]
 
 
-def add_header(el):
+LOGIN_PATH = "/config_login"
+
+
+def login_expired() -> bool:
+    myp = getattr(APP, "myp", None)
+    return myp is not None and getattr(myp.manager, "needs_reauth", False) is True
+
+
+def get_login_expired_banner(on_login_page: bool):
+    if not login_expired():
+        return None
+    text = "Your PSA session has expired, car data can't be refreshed. "
+    if on_login_page:
+        return dbc.Alert(text + "Log in again with the form below.", color="danger", id="login-expired-banner")
+    return dbc.Alert([text,
+                      dcc.Link("Log in again", href=dash_app.get_relative_path(LOGIN_PATH),
+                               id="login-expired-link", className="alert-link")],
+                     color="danger", id="login-expired-banner")
+
+
+def add_header(el, on_login_page=False):
     version = "v" + __version__
     github_url = "https://github.com/flobz/psa_car_controller/releases/tag/" + version
     dbc_version = dbc.Button(html.I(version, className="m-1"),
@@ -65,7 +85,7 @@ def add_header(el):
                                           href=dash_app.get_relative_path("/config"),
                                           className="float-end")],
                                      className="d-grid gap-2 d-md-flex justify-content-md-end",))],
-                   className='align-items-center'), el
+                   className='align-items-center'), get_login_expired_banner(on_login_page), el
 
 
 @dash_app.callback(Output('page-content', 'children'),
@@ -76,9 +96,11 @@ def display_page(pathname, search):
     pathname = pathname[len(prefix) - 1:]
     query_params = parse_qs(urlparse(search).query)
     no_header = query_params.get("header", None) == ["false"]
+    on_login_page = False
     if pathname == "/config_connect":
         page = get_oauth_config_layout(query_params["url"][0])
-    elif not APP.is_good or pathname == "/config_login":
+    elif not APP.is_good or pathname == LOGIN_PATH:
+        on_login_page = True
         page = config_layout("login")
     elif pathname == "/config":
         page = config_layout()
@@ -92,7 +114,7 @@ def display_page(pathname, search):
         page = serve_layout()
     if no_header:
         return page
-    return add_header(page)
+    return add_header(page, on_login_page)
 
 
 def create_callback():  # noqa: MC0001

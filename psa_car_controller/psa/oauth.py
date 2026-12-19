@@ -11,12 +11,14 @@ from typing import Optional
 from oauth2_client.credentials_manager import CredentialManager, OAuthError, ServiceInformation
 from requests import Response, RequestException
 
-from psa_car_controller.common.utils import rate_limit, TIMEOUT_IN_S
+from psa_car_controller.common.utils import rate_limit, TIMEOUT_IN_S, RateLimitException
 from psa_car_controller.psa import connected_car_api
 from psa_car_controller.psa.connected_car_api import ApiClient
 from psa_car_controller.psa.connected_car_api.rest import ApiException
 
 logger = logging.getLogger(__name__)
+
+LOGIN_EXPIRED_MSG = "PSA login expired: please log in again (Config > User config)"
 
 
 def generate_sha256_pkce(length: int) -> Tuple[str, str]:
@@ -41,6 +43,10 @@ class OpenIdCredentialManager(CredentialManager):
         self.refresh_callbacks = []
         self.code_verifier = None
         self.redirect_uri = None
+        # set when the PSA server rejects our refresh token (invalid_grant):
+        # retrying can't help, only a new login (connect_with_code) can.
+        self.needs_reauth = False
+        self.reauth_reason: Optional[str] = None
 
     def _grant_password_request_realm(self, login: str, password: str, realm: str) -> dict:
         return {"grant_type": 'password', "username": login, "scope": ' '.join(self.service_information.scopes),
@@ -57,6 +63,13 @@ class OpenIdCredentialManager(CredentialManager):
         self._token_request({"grant_type": 'authorization_code', "code": code,
                              "redirect_uri": self.redirect_uri, "code_verifier": self.code_verifier},
                             False)
+        self.clear_reauth()
+
+    def clear_reauth(self):
+        if self.needs_reauth:
+            logger.info("PSA login renewed")
+        self.needs_reauth = False
+        self.reauth_reason = None
 
     @staticmethod
     def _is_token_expired(response: Response) -> bool:
@@ -74,8 +87,14 @@ class OpenIdCredentialManager(CredentialManager):
     def access_token(self):
         return self._access_token
 
-    @rate_limit(6, 1800)
     def refresh_token_now(self):
+        if self.needs_reauth:
+            logger.debug("skip token refresh: %s", LOGIN_EXPIRED_MSG)
+            return False
+        return self._refresh_token_rate_limited()
+
+    @rate_limit(6, 1800)
+    def _refresh_token_rate_limited(self):
         # The PSA token endpoint sometimes drops the connection without a
         # response (RemoteDisconnected), leaving the caller with a stale
         # token that then fails every API call with 401 until the next
@@ -85,11 +104,17 @@ class OpenIdCredentialManager(CredentialManager):
             try:
                 self._refresh_token()
                 logger.info("access token refreshed")
+                self.clear_reauth()
                 for refresh_callback in self.refresh_callbacks:
                     refresh_callback()
                 return True
             except OAuthError as e:
-                logger.error("Can't refresh token: %s", e)
+                if e.error == "invalid_grant":
+                    self.needs_reauth = True
+                    self.reauth_reason = str(e)
+                    logger.error("%s (refresh token rejected by the server: %s)", LOGIN_EXPIRED_MSG, e)
+                else:
+                    logger.error("Can't refresh token: %s", e)
                 break
             except RequestException as e:
                 if attempt < max_attempts:
@@ -143,6 +168,13 @@ class OauthAPIClient(ApiClient):
                                                                collection_formats,
                                                                _preload_content, _request_timeout))
             except ApiException as e:
-                if attempt == 1 or e.reason != 'Unauthorized' or not self.configuration.refresh_callback():
+                if attempt == 1 or e.reason != 'Unauthorized' or not self._try_refresh():
                     raise e
             return None
+
+    def _try_refresh(self) -> bool:
+        try:
+            return self.configuration.refresh_callback()
+        except RateLimitException as e:
+            logger.error("Can't refresh token: %s", e)
+            return False

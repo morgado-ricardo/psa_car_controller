@@ -8,6 +8,7 @@ the HTML response contain the prefix.
 Run with: python -m unittest tests.test_ha_ingress_integration -v
 or: python tests/test_ha_ingress_integration.py
 """
+import json
 import os
 import sys
 import time
@@ -249,6 +250,58 @@ class TestHomeAssistantIngressIntegration(TestCase):
 
         except requests.exceptions.RequestException as e:
             self.fail(f"Request failed: {e}")
+
+    # --- "PSA session expired" banner -------------------------------------------------
+    # The banner must link to the real login form (/config_login), with the Home Assistant
+    # ingress prefix when there is one. These render page-content through the live app's
+    # Dash callback, like a browser does on navigation.
+    INGRESS_PREFIX = '/api/ingress/a93a74ea_psacc/'
+
+    def set_login_expired(self, value: bool):
+        from psa_car_controller.psacc.application.car_controller import PSACarController
+        manager = PSACarController().myp.manager
+        manager.needs_reauth = value
+        self.addCleanup(setattr, manager, "needs_reauth", False)
+
+    def render_page(self, pathname, prefix=None):
+        headers = {'Host': f'127.0.0.1:{self.server_port}'}
+        if prefix:
+            headers['X-Ingress-Path'] = prefix
+            pathname = prefix.rstrip("/") + pathname
+        payload = {
+            "output": "page-content.children",
+            "outputs": {"id": "page-content", "property": "children"},
+            "inputs": [{"id": "url", "property": "pathname", "value": pathname},
+                       {"id": "url", "property": "search", "value": ""}],
+            "changedPropIds": ["url.pathname"],
+        }
+        response = requests.post(f"{self.server_url}/_dash-update-component", json=payload,
+                                 headers=headers, timeout=10)
+        self.assertEqual(response.status_code, 200, response.text[:500])
+        # dash escapes "/" as \u002f: decode, then compare without spaces
+        return json.dumps(response.json(), separators=(",", ":"))
+
+    def test_login_expired_banner_links_to_login_page(self):
+        self.set_login_expired(True)
+        page = self.render_page("/")
+        self.assertIn("login-expired-banner", page)
+        self.assertIn('"href":"/config_login"', page)
+
+    def test_login_expired_banner_link_keeps_ingress_prefix(self):
+        self.set_login_expired(True)
+        page = self.render_page("/", prefix=self.INGRESS_PREFIX)
+        self.assertIn(f'"href":"{self.INGRESS_PREFIX}config_login"', page)
+
+    def test_login_page_shows_banner_without_link_to_itself(self):
+        self.set_login_expired(True)
+        page = self.render_page("/config_login")
+        self.assertIn("login-expired-banner", page)
+        self.assertNotIn("login-expired-link", page)
+        self.assertIn("psa-email", page)  # the login form itself is rendered
+
+    def test_no_login_expired_banner_when_logged_in(self):
+        self.set_login_expired(False)
+        self.assertNotIn("login-expired-banner", self.render_page("/"))
 
 
 if __name__ == '__main__':
