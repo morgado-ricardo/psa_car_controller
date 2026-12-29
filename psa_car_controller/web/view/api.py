@@ -48,13 +48,13 @@ def get_vehicle_info(vin):
     if APP.myp.vehicles_list.get_car_by_vin(vin) is None:
         return jsonify({"error": f"unknown vin: {vin}"}), 404
     status = APP.myp.get_vehicle_info(vin, from_cache)
+    if APP.myp.manager.needs_reauth:
+        # even if there is a cached status: it can't be updated until the next login, and
+        # returning it would hide that from the caller
+        return jsonify({"error": LOGIN_EXPIRED_MSG}), 503
     if status is None:
-        # the reason (e.g. expired login) is already logged by get_vehicle_info
-        if APP.myp.manager.needs_reauth:
-            error = LOGIN_EXPIRED_MSG
-        else:
-            error = "vehicle status not available from the PSA api, see the log"
-        return jsonify({"error": error}), 503
+        # the reason is already logged by get_vehicle_info
+        return jsonify({"error": "vehicle status not available from the PSA api, see the log"}), 503
     return json_response(json.dumps(status.to_dict(), default=str))
 
 

@@ -331,6 +331,19 @@ class TestHomeAssistantIngressIntegration(TestCase):
         self.assertEqual(503, response.status_code)
         self.assertEqual(LOGIN_EXPIRED_MSG, response.json()["error"])
 
+    def test_vehicleinfo_login_expired_wins_over_cached_status(self):
+        # The refresh token can be rejected by the remote control thread, which leaves the last
+        # status in place: serving it would hide the expired login for as long as the app runs.
+        from psa_car_controller.psa.connected_car_api import ApiClient
+        from psa_car_controller.psa.oauth import LOGIN_EXPIRED_MSG
+        from tests.data.car_status import ELECTRIC_CAR_STATUS
+        self.set_login_expired(True)
+        car = self.add_test_car(ApiClient()._ApiClient__deserialize(ELECTRIC_CAR_STATUS, "Status"))
+        for from_cache in (0, 1):
+            response = self.get_vehicle_info(car.vin, from_cache)
+            self.assertEqual(503, response.status_code)
+            self.assertEqual(LOGIN_EXPIRED_MSG, response.json()["error"])
+
     def test_vehicleinfo_returns_cached_status(self):
         from psa_car_controller.psa.connected_car_api import ApiClient
         from tests.data.car_status import ELECTRIC_CAR_STATUS
